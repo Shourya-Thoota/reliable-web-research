@@ -1,0 +1,117 @@
+"""Synthetic fixtures for structural checks, not actual research records."""
+
+from copy import deepcopy
+import unittest
+from validate_audit import public_url_string, validate
+
+
+def fixture():
+    return {
+        "version": 1,
+        "question": "Synthetic structural test; not research.",
+        "as_of": "2026-11-29",
+        "searches": [{
+            "query": "synthetic fixture",
+            "executed_at": "2026-11-29T12:00:00+00:00",
+            "outcome": "ok",
+            "source_ids": [1],
+        }],
+        "sources": [{
+            "id": 1,
+            "title": "Synthetic source metadata",
+            "publisher": "Synthetic test",
+            "url": "https://www.crossref.org/documentation/crossmark/",
+            "accessed_at": "2026-11-29T12:01:00+00:00",
+            "access_level": "full_text",
+            "independence_group": "synthetic-fixture",
+            "assessment": "Fixture only; no retrieval is claimed.",
+            "publication_status": "unknown",
+        }],
+        "claims": [{
+            "id": "C1",
+            "text": "Synthetic assertion for validator testing.",
+            "classification": "sourced_fact",
+            "verdict": "supported",
+            "presentation": "assert",
+            "source_ids": [1],
+            "locator": "Synthetic locator",
+            "support_note": "Structural fixture, not verified evidence.",
+        }],
+        "limitations": ["Synthetic test, not a real research audit."],
+        "review": {
+            "semantic_support_reviewed": True,
+            "citation_mapping_reviewed": True,
+            "references_complete": True,
+            "independence_reviewed": True,
+        },
+    }
+
+
+class AuditTests(unittest.TestCase):
+    def test_complete_shape(self):
+        self.assertEqual(validate(fixture()), [])
+
+    def test_empty_template_fails(self):
+        self.assertTrue(validate({}))
+
+    def test_unknown_source_fails(self):
+        data = fixture()
+        data["claims"][0]["source_ids"] = [999]
+        self.assertTrue(validate(data))
+
+    def test_duplicate_source_fails(self):
+        data = fixture()
+        data["sources"].append(deepcopy(data["sources"][0]))
+        self.assertTrue(validate(data))
+
+    def test_unverified_assertion_fails(self):
+        data = fixture()
+        data["claims"][0]["verdict"] = "unverified"
+        self.assertTrue(validate(data))
+
+    def test_unreviewed_fails(self):
+        data = fixture()
+        data["review"]["semantic_support_reviewed"] = False
+        self.assertTrue(validate(data))
+
+    def test_snippet_requires_caveat(self):
+        data = fixture()
+        data["sources"][0]["access_level"] = "snippet"
+        self.assertTrue(validate(data))
+        data["claims"][0]["caveat"] = "Only a snippet was available."
+        self.assertEqual(validate(data), [])
+
+    def test_failed_search_fails(self):
+        data = fixture()
+        data["searches"][0]["outcome"] = "failed"
+        self.assertTrue(validate(data))
+
+    def test_missing_timezone_fails(self):
+        data = fixture()
+        data["searches"][0]["executed_at"] = "2026-11-29T12:00:00"
+        self.assertTrue(validate(data))
+
+    def test_nonpublic_urls_fail(self):
+        for url in (
+            "http://localhost/x",
+            "http://127.0.0.1/x",
+            "http://10.0.0.1/x",
+            "http://[::1]/x",
+            "https://service.internal/x",
+            "https://example.com/x",
+            "https://user:secret@www.crossref.org/x",
+            "javascript:alert(1)",
+        ):
+            with self.subTest(url=url):
+                self.assertFalse(public_url_string(url))
+
+    def test_public_url_shape(self):
+        self.assertTrue(
+            public_url_string(
+                "https://www.crossref.org/documentation/crossmark/"
+            )
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
