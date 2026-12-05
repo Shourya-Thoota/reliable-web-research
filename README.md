@@ -2,7 +2,7 @@
 
 An agent skill for live web research with strict numbered citations. It answers factual questions from fresh, reliable primary sources, never Wikipedia or wikis, with one-to-one numbered inline citations, an explicit As-of date, and honest uncertainty.
 
-**By [Vibhav Thoota](https://github.com/Shourya-Thoota) / [Pansophy LLC](https://github.com/Shourya-Thoota).**
+**By [Vibhav Thoota](https://github.com/Shourya-Thoota).**
 
 ## What it does
 
@@ -43,4 +43,4 @@ Works with any agent that supports the Agent Skills format (Claude Code, Perplex
 
 ## License
 
-[MIT](LICENSE), Copyright (c) 2026 Pansophy LLC.
+[MIT](LICENSE).
