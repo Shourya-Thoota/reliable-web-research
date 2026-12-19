@@ -1,0 +1,241 @@
+"""Offline structural checks. Does not establish factual accuracy."""
+
+import argparse
+from datetime import date, datetime
+import ipaddress
+import json
+from pathlib import Path
+from urllib.parse import urlsplit
+
+
+ACCESS = {"full_text", "excerpt", "snippet", "metadata_only", "unavailable"}
+KINDS = {"sourced_fact", "calculation", "inference", "recommendation",
+         "user_provided"}
+VERDICTS = {"supported", "partly_supported", "contested", "unverified"}
+PRESENTATION = {"assert", "qualify", "omit"}
+REVIEW_FIELDS = {
+    "semantic_support_reviewed",
+    "citation_mapping_reviewed",
+    "references_complete",
+    "independence_reviewed",
+}
+
+
+def nonempty(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def aware_timestamp(value):
+    if not isinstance(value, str):
+        return False
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return parsed.tzinfo is not None and parsed.utcoffset() is not None
+    except ValueError:
+        return False
+
+
+def public_url_string(value):
+    if not isinstance(value, str) or any(c.isspace() for c in value):
+        return False
+    try:
+        parsed = urlsplit(value)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if parsed.scheme not in {"http", "https"} or not host:
+            return False
+        if parsed.username is not None or parsed.password is not None:
+            return False
+        if host == "localhost" or "." not in host:
+            return False
+        if host.endswith((".localhost", ".local", ".internal", ".test",
+                          ".invalid", ".example")):
+            return False
+        reserved = {"example.com", "example.org", "example.net"}
+        if any(host == x or host.endswith("." + x) for x in reserved):
+            return False
+        try:
+            if not ipaddress.ip_address(host).is_global:
+                return False
+        except ValueError:
+            pass
+        _ = parsed.port
+        return True
+    except ValueError:
+        return False
+
+
+def validate(document):
+    errors = []
+    if not isinstance(document, dict):
+        return ["Audit must be a JSON object."]
+
+    if document.get("version") != 1:
+        errors.append("version must equal 1.")
+
+    if not nonempty(document.get("question")):
+        errors.append("question must be nonempty.")
+
+    try:
+        date.fromisoformat(document.get("as_of", ""))
+    except (ValueError, TypeError):
+        errors.append("as_of must be an ISO date: YYYY-MM-DD.")
+
+    collections = {}
+    for name in ("searches", "sources", "claims", "limitations"):
+        value = document.get(name)
+        if not isinstance(value, list):
+            errors.append(f"{name} must be a list.")
+            value = []
+        collections[name] = value
+
+    for name in ("searches", "sources", "claims"):
+        if not collections[name]:
+            errors.append(f"{name} must not be empty.")
+
+    for item in collections["limitations"]:
+        if not nonempty(item):
+            errors.append("Each limitation must be a nonempty string.")
+
+    source_map = {}
+    for index, source in enumerate(collections["sources"]):
+        label = f"sources[{index}]"
+        if not isinstance(source, dict):
+            errors.append(f"{label} must be an object.")
+            continue
+        sid = source.get("id")
+        if type(sid) is not int or sid < 1:
+            errors.append(f"{label}.id must be a positive integer.")
+            continue
+        if sid in source_map:
+            errors.append(f"Duplicate source id: {sid}.")
+        source_map[sid] = source
+        for field in ("title", "publisher", "independence_group", "assessment"):
+            if not nonempty(source.get(field)):
+                errors.append(f"{label}.{field} must be nonempty.")
+        if not public_url_string(source.get("url")):
+            errors.append(f"{label}.url must be a plausible public URL.")
+        if source.get("access_level") not in ACCESS:
+            errors.append(f"{label}.access_level is invalid.")
+        if not aware_timestamp(source.get("accessed_at")):
+            errors.append(f"{label}.accessed_at requires a timezone.")
+        if source.get("publication_status") not in {
+            "current", "corrected", "retracted", "unknown"
+        }:
+            errors.append(f"{label}.publication_status is invalid.")
+
+    successful_search = False
+    for index, search in enumerate(collections["searches"]):
+        label = f"searches[{index}]"
+        if not isinstance(search, dict):
+            errors.append(f"{label} must be an object.")
+            continue
+        if not nonempty(search.get("query")):
+            errors.append(f"{label}.query must be nonempty.")
+        if not aware_timestamp(search.get("executed_at")):
+            errors.append(f"{label}.executed_at requires a timezone.")
+        if search.get("outcome") not in {"ok", "no_results", "failed"}:
+            errors.append(f"{label}.outcome is invalid.")
+        if search.get("outcome") in {"ok", "no_results"}:
+            successful_search = True
+        ids = search.get("source_ids")
+        if not isinstance(ids, list):
+            errors.append(f"{label}.source_ids must be a list.")
+        else:
+            for sid in ids:
+                if type(sid) is not int or sid not in source_map:
+                    errors.append(f"{label} refers to unknown source {sid!r}.")
+
+    if not successful_search:
+        errors.append("No completed search is recorded; do not claim success.")
+
+    claim_ids = set()
+    for index, claim in enumerate(collections["claims"]):
+        label = f"claims[{index}]"
+        if not isinstance(claim, dict):
+            errors.append(f"{label} must be an object.")
+            continue
+        cid = claim.get("id")
+        if not nonempty(cid):
+            errors.append(f"{label}.id must be nonempty.")
+        elif cid in claim_ids:
+            errors.append(f"Duplicate claim id: {cid}.")
+        else:
+            claim_ids.add(cid)
+
+        for field in ("text", "support_note"):
+            if not nonempty(claim.get(field)):
+                errors.append(f"{label}.{field} must be nonempty.")
+
+        kind = claim.get("classification")
+        verdict = claim.get("verdict")
+        presentation = claim.get("presentation")
+
+        if kind not in KINDS:
+            errors.append(f"{label}.classification is invalid.")
+        if verdict not in VERDICTS:
+            errors.append(f"{label}.verdict is invalid.")
+        if presentation not in PRESENTATION:
+            errors.append(f"{label}.presentation is invalid.")
+        if verdict in {"partly_supported", "contested", "unverified"}:
+            if presentation == "assert":
+                errors.append(f"{label} must be qualified or omitted.")
+
+        ids = claim.get("source_ids")
+        if not isinstance(ids, list):
+            errors.append(f"{label}.source_ids must be a list.")
+            ids = []
+
+        needs_evidence = kind in {"sourced_fact", "calculation", "inference"}
+        if needs_evidence and presentation != "omit" and not ids:
+            errors.append(f"{label} needs evidence links.")
+
+        for sid in ids:
+            if type(sid) is not int or sid not in source_map:
+                errors.append(f"{label} refers to unknown source {sid!r}.")
+                continue
+            source = source_map[sid]
+            limited = source.get("access_level") in {
+                "snippet", "metadata_only", "unavailable"
+            }
+            retracted = source.get("publication_status") == "retracted"
+            if (limited or retracted) and not nonempty(claim.get("caveat")):
+                errors.append(f"{label} needs an access/status caveat.")
+
+        if ids and presentation != "omit" and not nonempty(claim.get("locator")):
+            errors.append(f"{label}.locator must identify relevant evidence.")
+
+    review = document.get("review")
+    if not isinstance(review, dict):
+        errors.append("review must be an object.")
+    else:
+        for field in sorted(REVIEW_FIELDS):
+            if review.get(field) is not True:
+                errors.append(f"review.{field} must explicitly be true.")
+
+    return errors
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Offline audit structure checker; not a truth verifier."
+    )
+    parser.add_argument("audit", type=Path)
+    args = parser.parse_args()
+
+    try:
+        document = json.loads(args.audit.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        parser.exit(2, f"Cannot read audit: {exc}\n")
+
+    errors = validate(document)
+    if errors:
+        for error in errors:
+            print("ERROR:", error)
+        return 1
+
+    print("PASS: structural checks only. Factual support is not certified.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "question": "",
+  "as_of": "",
+  "searches": [],
+  "sources": [],
+  "claims": [],
+  "limitations": [],
+  "review": {
+    "semantic_support_reviewed": false,
+    "citation_mapping_reviewed": false,
+    "references_complete": false,
+    "independence_reviewed": false
+  }
+}
